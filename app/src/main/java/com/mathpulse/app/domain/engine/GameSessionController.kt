@@ -1,10 +1,12 @@
 package com.mathpulse.app.domain.engine
 
+import com.mathpulse.app.domain.generator.ProblemIdGenerator
 import com.mathpulse.app.domain.model.AnswerFeedback
 import com.mathpulse.app.domain.model.DifficultyLevel
 import com.mathpulse.app.domain.model.GameMode
 import com.mathpulse.app.domain.model.GameSessionSummary
 import com.mathpulse.app.domain.model.GameUiState
+import com.mathpulse.app.domain.model.LearningFeedbackOverlay
 import com.mathpulse.app.domain.model.MathProblem
 import com.mathpulse.app.domain.model.RoundAnswerRecord
 import kotlinx.coroutines.CoroutineScope
@@ -19,7 +21,7 @@ import kotlinx.coroutines.launch
 /**
  * Orchestrates ultra-low-latency mental math gameplay sessions across all game modes,
  * handling zero-delay auto-submit, monotonic timers, streak scoring, adaptive progression,
- * and end-of-session analytics persistence.
+ * guided learning explanations, mistake review queues, and end-of-session analytics persistence.
  */
 class GameSessionController(
     private val scope: CoroutineScope,
@@ -28,7 +30,8 @@ class GameSessionController(
     private val preferencesPort: PreferencesPort,
     private val queueBuffer: QuestionQueueBuffer = QuestionQueueBuffer(),
     private val progressionEngine: DifficultyProgressionEngine = DifficultyProgressionEngine(),
-    private val nowMsProvider: () -> Long = { System.nanoTime() / 1_000_000L }
+    private val nowMsProvider: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val learningPort: LearningPort? = null
 ) {
     private val _uiState = MutableStateFlow(GameUiState())
     val uiState: StateFlow<GameUiState> = _uiState.asStateFlow()
@@ -38,8 +41,13 @@ class GameSessionController(
     private var feedbackClearJob: Job? = null
     private var levelUpBannerClearJob: Job? = null
     private var wrongAdvanceJob: Job? = null
+    private var answerToastClearJob: Job? = null
+    private var graduatedToastClearJob: Job? = null
 
     private val sessionHistory = mutableListOf<RoundAnswerRecord>()
+    private val reviewQueue = ArrayDeque<MathProblem>()
+    private var isReviewQueueSession: Boolean = false
+
     private var wrongCount: Int = 0
     private var timeoutCount: Int = 0
     private var highestLevelReached: DifficultyLevel = DifficultyLevel.LEVEL_1_ADDITION
@@ -52,10 +60,17 @@ class GameSessionController(
     private var pendingAdvanceAfterResume: Boolean = false
 
     fun startGame(mode: GameMode, startLevel: DifficultyLevel) {
+        if (mode == GameMode.MISTAKE_REVIEW) {
+            startMistakeReviewInternal(customProblems = null, fallbackLevel = startLevel)
+            return
+        }
+
         cancelPendingJobs()
         timer.stop()
 
         sessionHistory.clear()
+        reviewQueue.clear()
+        isReviewQueueSession = false
         wrongCount = 0
         timeoutCount = 0
         highestLevelReached = startLevel
@@ -94,12 +109,205 @@ class GameSessionController(
             lastPointsDelta = 0,
             feedback = AnswerFeedback.NONE,
             levelUpBanner = null,
-            summary = null
+            summary = null,
+            hintRevealed = false,
+            learningCard = null,
+            lastCorrectAnswerToast = null,
+            mistakeReviewRemaining = 0,
+            mistakeGraduatedToast = false
         )
 
         when {
             mode.isTimedPerQuestion -> startQuestionTimer(initialDurationMs)
             mode.hasTotalTimer -> startTotalSprintTimer(initialDurationMs)
+        }
+    }
+
+    fun startMistakeReview(customProblems: List<MathProblem>? = null) {
+        startMistakeReviewInternal(
+            customProblems = customProblems,
+            fallbackLevel = DifficultyLevel.LEVEL_1_ADDITION
+        )
+    }
+
+    private fun startMistakeReviewInternal(
+        customProblems: List<MathProblem>?,
+        fallbackLevel: DifficultyLevel
+    ) {
+        cancelPendingJobs()
+        timer.stop()
+
+        sessionHistory.clear()
+        reviewQueue.clear()
+        wrongCount = 0
+        timeoutCount = 0
+        isAwaitingWrongAdvance = false
+        pendingAdvanceAfterResume = false
+        pausedAccumulatedQuestionMs = 0L
+        queueBuffer.clear()
+
+        val sourceProblems = if (!customProblems.isNullOrEmpty()) {
+            customProblems
+        } else {
+            learningPort?.savedMistakes?.value
+                ?.map { it.toMathProblem(ProblemIdGenerator.nextId()) }
+                .orEmpty()
+        }
+
+        val firstProblem: MathProblem
+        val initialLevel: DifficultyLevel
+        val initialSubTier: Int
+        val remainingCount: Int
+
+        if (sourceProblems.isNotEmpty()) {
+            reviewQueue.addAll(sourceProblems)
+            isReviewQueueSession = true
+            firstProblem = reviewQueue.removeFirst()
+            initialLevel = firstProblem.level
+            initialSubTier = firstProblem.subTier
+            remainingCount = reviewQueue.size + 1
+        } else {
+            isReviewQueueSession = false
+            queueBuffer.prime(fallbackLevel, INITIAL_SUB_TIER)
+            firstProblem = queueBuffer.nextProblem(fallbackLevel, INITIAL_SUB_TIER)
+            initialLevel = fallbackLevel
+            initialSubTier = INITIAL_SUB_TIER
+            remainingCount = 0
+        }
+
+        highestLevelReached = initialLevel
+        questionStartTimeMs = nowMsProvider()
+
+        _uiState.value = GameUiState(
+            isActive = true,
+            isPaused = false,
+            isFinished = false,
+            mode = GameMode.MISTAKE_REVIEW,
+            startLevel = initialLevel,
+            currentLevel = initialLevel,
+            currentSubTier = initialSubTier,
+            currentProblem = firstProblem,
+            inputText = "",
+            score = 0,
+            streak = 0,
+            bestStreak = 0,
+            comboMultiplier = ScoreCalculator.multiplierForStreak(0),
+            livesRemaining = GameMode.MISTAKE_REVIEW.maxLives,
+            maxLives = GameMode.MISTAKE_REVIEW.maxLives,
+            remainingTimeMs = 0L,
+            totalTimeMs = 0L,
+            questionCount = 0,
+            correctCount = 0,
+            lastReactionMs = 0L,
+            lastPointsDelta = 0,
+            feedback = AnswerFeedback.NONE,
+            levelUpBanner = null,
+            summary = null,
+            hintRevealed = false,
+            learningCard = null,
+            lastCorrectAnswerToast = null,
+            mistakeReviewRemaining = remainingCount,
+            mistakeGraduatedToast = false
+        )
+    }
+
+    fun revealHint() {
+        val state = _uiState.value
+        if (!canAcceptInput(state) || !state.mode.supportsGuidedLearning || state.currentProblem == null || state.hintRevealed) {
+            return
+        }
+        feedback.onKeyTap()
+        _uiState.update { it.copy(hintRevealed = true) }
+    }
+
+    fun skipAndLearn() {
+        val state = _uiState.value
+        if (!canAcceptInput(state) || !state.mode.supportsGuidedLearning) return
+        val problem = state.currentProblem ?: return
+
+        feedback.onKeyTap()
+        feedbackClearJob?.cancel()
+        learningPort?.recordMistake(problem, state.inputText)
+
+        val exp = ProblemExplainer.explain(problem)
+        _uiState.update { current ->
+            current.copy(
+                streak = 0,
+                comboMultiplier = ScoreCalculator.multiplierForStreak(0),
+                feedback = AnswerFeedback.NONE,
+                learningCard = LearningFeedbackOverlay(
+                    problem = problem,
+                    userInput = current.inputText,
+                    timedOut = false,
+                    skippedToLearn = true,
+                    strategyName = exp.strategyName,
+                    explanationSteps = exp.steps,
+                    relatedLessonId = exp.relatedLessonId
+                )
+            )
+        }
+    }
+
+    fun retryCurrentProblem() {
+        val state = _uiState.value
+        if (!state.isActive || state.isPaused || state.isFinished || state.learningCard == null) return
+
+        feedback.onKeyTap()
+        questionStartTimeMs = nowMsProvider()
+        pausedAccumulatedQuestionMs = 0L
+
+        _uiState.update { current ->
+            current.copy(
+                learningCard = null,
+                inputText = "",
+                feedback = AnswerFeedback.NONE,
+                hintRevealed = true
+            )
+        }
+    }
+
+    fun continueAfterLearning() {
+        val state = _uiState.value
+        if (!state.isActive || state.isPaused || state.isFinished || state.learningCard == null) return
+
+        feedback.onKeyTap()
+        val dismissedProblem = state.learningCard.problem
+
+        val nextProblem: MathProblem
+        val nextLevel: DifficultyLevel
+        val nextSubTier: Int
+        val nextMistakeReviewRemaining: Int
+
+        if (state.mode == GameMode.MISTAKE_REVIEW && isReviewQueueSession) {
+            reviewQueue.addLast(dismissedProblem)
+            nextProblem = reviewQueue.removeFirst()
+            nextLevel = nextProblem.level
+            nextSubTier = nextProblem.subTier
+            nextMistakeReviewRemaining = reviewQueue.size + 1
+            if (nextLevel.number > highestLevelReached.number) {
+                highestLevelReached = nextLevel
+            }
+        } else {
+            nextProblem = queueBuffer.nextProblem(state.currentLevel, state.currentSubTier)
+            nextLevel = state.currentLevel
+            nextSubTier = state.currentSubTier
+            nextMistakeReviewRemaining = 0
+        }
+
+        questionStartTimeMs = nowMsProvider()
+        pausedAccumulatedQuestionMs = 0L
+
+        _uiState.update { current ->
+            current.copy(
+                currentLevel = nextLevel,
+                currentSubTier = nextSubTier,
+                currentProblem = nextProblem,
+                inputText = "",
+                hintRevealed = false,
+                learningCard = null,
+                feedback = AnswerFeedback.NONE,
+                mistakeReviewRemaining = nextMistakeReviewRemaining
+            )
         }
     }
 
@@ -204,6 +412,8 @@ class GameSessionController(
         timer.stop()
         isAwaitingWrongAdvance = false
         pendingAdvanceAfterResume = false
+        reviewQueue.clear()
+        isReviewQueueSession = false
 
         val historySnapshot = sessionHistory.toList()
         val correctRecords = historySnapshot.filter { it.isCorrect }
@@ -238,6 +448,10 @@ class GameSessionController(
                 isFinished = true,
                 feedback = AnswerFeedback.NONE,
                 levelUpBanner = null,
+                hintRevealed = false,
+                learningCard = null,
+                lastCorrectAnswerToast = null,
+                mistakeGraduatedToast = false,
                 summary = finalSummary
             )
         }
@@ -249,6 +463,8 @@ class GameSessionController(
         isAwaitingWrongAdvance = false
         pendingAdvanceAfterResume = false
         queueBuffer.clear()
+        reviewQueue.clear()
+        isReviewQueueSession = false
         sessionHistory.clear()
         wrongCount = 0
         timeoutCount = 0
@@ -256,7 +472,11 @@ class GameSessionController(
     }
 
     private fun canAcceptInput(state: GameUiState): Boolean =
-        state.isActive && !state.isPaused && !state.isFinished && !isAwaitingWrongAdvance
+        state.isActive &&
+            !state.isPaused &&
+            !state.isFinished &&
+            !isAwaitingWrongAdvance &&
+            state.learningCard == null
 
     private fun applyInputUpdate(state: GameUiState, newInput: String) {
         val problem = state.currentProblem
@@ -299,6 +519,8 @@ class GameSessionController(
             )
         )
 
+        val graduated = learningPort?.recordMistakeSuccess(problem.plainText) == true
+
         val progression = progressionEngine.computeNext(
             currentLevel = state.currentLevel,
             currentSubTier = state.currentSubTier,
@@ -316,21 +538,64 @@ class GameSessionController(
             feedback.onLevelUp()
         }
 
-        val nextProblem = queueBuffer.nextProblem(progression.level, progression.subTier)
+        val nextMultiplier = ScoreCalculator.multiplierForStreak(newStreak)
+
+        if (state.mode == GameMode.MISTAKE_REVIEW && isReviewQueueSession && reviewQueue.isEmpty()) {
+            _uiState.update { current ->
+                current.copy(
+                    inputText = "",
+                    score = current.score + points,
+                    streak = newStreak,
+                    bestStreak = newBestStreak,
+                    comboMultiplier = nextMultiplier,
+                    questionCount = current.questionCount + 1,
+                    correctCount = current.correctCount + 1,
+                    lastReactionMs = reactionMs,
+                    lastPointsDelta = points,
+                    feedback = AnswerFeedback.CORRECT,
+                    hintRevealed = false,
+                    learningCard = null,
+                    mistakeReviewRemaining = 0,
+                    mistakeGraduatedToast = if (graduated) true else current.mistakeGraduatedToast
+                )
+            }
+            finishGame()
+            return
+        }
+
+        val nextProblem: MathProblem
+        val nextLevel: DifficultyLevel
+        val nextSubTier: Int
+        val nextMistakeReviewRemaining: Int
+
+        if (state.mode == GameMode.MISTAKE_REVIEW && isReviewQueueSession) {
+            nextProblem = reviewQueue.removeFirst()
+            nextLevel = nextProblem.level
+            nextSubTier = nextProblem.subTier
+            nextMistakeReviewRemaining = reviewQueue.size + 1
+            if (nextLevel.number > highestLevelReached.number) {
+                highestLevelReached = nextLevel
+            }
+        } else {
+            nextProblem = queueBuffer.nextProblem(progression.level, progression.subTier)
+            nextLevel = progression.level
+            nextSubTier = progression.subTier
+            nextMistakeReviewRemaining = 0
+        }
+
         val nextQuestionDurationMs = if (state.mode.isTimedPerQuestion) {
             durationForPerQuestionMode(state.mode, newStreak)
         } else {
             state.totalTimeMs
         }
-        val nextMultiplier = ScoreCalculator.multiplierForStreak(newStreak)
 
         questionStartTimeMs = nowMsProvider()
         pausedAccumulatedQuestionMs = 0L
 
         _uiState.update { current ->
             current.copy(
-                currentLevel = progression.level,
-                currentSubTier = progression.subTier,
+                currentLevel = nextLevel,
+                currentSubTier = nextSubTier,
                 currentProblem = nextProblem,
                 inputText = "",
                 score = current.score + points,
@@ -344,7 +609,11 @@ class GameSessionController(
                 lastReactionMs = reactionMs,
                 lastPointsDelta = points,
                 feedback = AnswerFeedback.CORRECT,
-                levelUpBanner = if (progression.leveledUp) progression.level else current.levelUpBanner
+                levelUpBanner = if (progression.leveledUp) progression.level else current.levelUpBanner,
+                hintRevealed = false,
+                learningCard = null,
+                mistakeReviewRemaining = nextMistakeReviewRemaining,
+                mistakeGraduatedToast = if (graduated) true else current.mistakeGraduatedToast
             )
         }
 
@@ -355,6 +624,9 @@ class GameSessionController(
         scheduleFeedbackClear(CORRECT_FEEDBACK_DURATION_MS)
         if (progression.leveledUp) {
             scheduleLevelUpBannerClear()
+        }
+        if (graduated) {
+            scheduleGraduatedToastClear()
         }
     }
 
@@ -374,6 +646,7 @@ class GameSessionController(
             )
         )
 
+        learningPort?.recordMistake(problem, userInput)
         feedback.onWrong()
 
         val progression = progressionEngine.computeNext(
@@ -384,6 +657,36 @@ class GameSessionController(
             autoEscalate = state.mode.autoEscalateLevel,
             isCorrect = false
         )
+
+        if (state.mode.supportsGuidedLearning) {
+            val exp = ProblemExplainer.explain(problem)
+            feedbackClearJob?.cancel()
+            wrongAdvanceJob?.cancel()
+
+            _uiState.update { current ->
+                current.copy(
+                    currentLevel = if (isReviewQueueSession) current.currentLevel else progression.level,
+                    currentSubTier = if (isReviewQueueSession) current.currentSubTier else progression.subTier,
+                    inputText = "",
+                    streak = 0,
+                    comboMultiplier = ScoreCalculator.multiplierForStreak(0),
+                    questionCount = current.questionCount + 1,
+                    lastReactionMs = reactionMs,
+                    lastPointsDelta = 0,
+                    feedback = AnswerFeedback.WRONG,
+                    learningCard = LearningFeedbackOverlay(
+                        problem = problem,
+                        userInput = userInput,
+                        timedOut = false,
+                        skippedToLearn = false,
+                        strategyName = exp.strategyName,
+                        explanationSteps = exp.steps,
+                        relatedLessonId = exp.relatedLessonId
+                    )
+                )
+            }
+            return
+        }
 
         val newLives = decrementLivesIfFinite(state.mode, state.livesRemaining)
 
@@ -398,7 +701,8 @@ class GameSessionController(
                 questionCount = current.questionCount + 1,
                 lastReactionMs = reactionMs,
                 lastPointsDelta = 0,
-                feedback = AnswerFeedback.WRONG
+                feedback = AnswerFeedback.WRONG,
+                lastCorrectAnswerToast = "${problem.answer}"
             )
         }
 
@@ -406,6 +710,8 @@ class GameSessionController(
             finishGame()
             return
         }
+
+        scheduleAnswerToastClear()
 
         if (state.mode.isTimedPerQuestion) {
             timer.stop()
@@ -448,7 +754,8 @@ class GameSessionController(
                 inputText = "",
                 remainingTimeMs = if (current.mode.isTimedPerQuestion) nextQuestionDurationMs else current.remainingTimeMs,
                 totalTimeMs = if (current.mode.isTimedPerQuestion) nextQuestionDurationMs else current.totalTimeMs,
-                feedback = AnswerFeedback.NONE
+                feedback = AnswerFeedback.NONE,
+                hintRevealed = false
             )
         }
 
@@ -476,6 +783,7 @@ class GameSessionController(
             )
         )
 
+        learningPort?.recordMistake(problem, state.inputText)
         feedback.onTimeout()
 
         val progression = progressionEngine.computeNext(
@@ -502,7 +810,8 @@ class GameSessionController(
                     questionCount = current.questionCount + 1,
                     lastReactionMs = reactionMs,
                     lastPointsDelta = 0,
-                    feedback = AnswerFeedback.TIMEOUT
+                    feedback = AnswerFeedback.TIMEOUT,
+                    lastCorrectAnswerToast = "${problem.answer}"
                 )
             }
             finishGame()
@@ -528,12 +837,17 @@ class GameSessionController(
                 questionCount = current.questionCount + 1,
                 lastReactionMs = reactionMs,
                 lastPointsDelta = 0,
-                feedback = AnswerFeedback.TIMEOUT
+                feedback = AnswerFeedback.TIMEOUT,
+                hintRevealed = false,
+                lastCorrectAnswerToast = if (!current.mode.supportsGuidedLearning) "${problem.answer}" else current.lastCorrectAnswerToast
             )
         }
 
         startQuestionTimer(nextQuestionDurationMs)
         scheduleFeedbackClear(CORRECT_FEEDBACK_DURATION_MS)
+        if (!state.mode.supportsGuidedLearning) {
+            scheduleAnswerToastClear()
+        }
     }
 
     private fun startQuestionTimer(durationMs: Long) {
@@ -612,6 +926,34 @@ class GameSessionController(
         }
     }
 
+    private fun scheduleAnswerToastClear() {
+        answerToastClearJob?.cancel()
+        answerToastClearJob = scope.launch {
+            delay(ANSWER_TOAST_DURATION_MS)
+            _uiState.update { current ->
+                if (current.isActive && !current.isFinished) {
+                    current.copy(lastCorrectAnswerToast = null)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    private fun scheduleGraduatedToastClear() {
+        graduatedToastClearJob?.cancel()
+        graduatedToastClearJob = scope.launch {
+            delay(GRADUATED_TOAST_DURATION_MS)
+            _uiState.update { current ->
+                if (current.isActive && !current.isFinished) {
+                    current.copy(mistakeGraduatedToast = false)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
     private fun cancelPendingJobs() {
         feedbackClearJob?.cancel()
         feedbackClearJob = null
@@ -619,6 +961,10 @@ class GameSessionController(
         levelUpBannerClearJob = null
         wrongAdvanceJob?.cancel()
         wrongAdvanceJob = null
+        answerToastClearJob?.cancel()
+        answerToastClearJob = null
+        graduatedToastClearJob?.cancel()
+        graduatedToastClearJob = null
     }
 
     companion object {
@@ -630,5 +976,7 @@ class GameSessionController(
         private const val CORRECT_FEEDBACK_DURATION_MS = 220L
         private const val WRONG_FEEDBACK_DURATION_MS = 180L
         private const val LEVEL_UP_BANNER_DURATION_MS = 1_800L
+        private const val ANSWER_TOAST_DURATION_MS = 1_400L
+        private const val GRADUATED_TOAST_DURATION_MS = 1_600L
     }
 }

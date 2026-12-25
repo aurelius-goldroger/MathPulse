@@ -7,6 +7,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.mathpulse.app.data.LearningRepository
 import com.mathpulse.app.data.PreferencesRepository
 import com.mathpulse.app.data.StatsRepository
 import com.mathpulse.app.domain.engine.GameSessionController
@@ -18,6 +19,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var preferencesRepository: PreferencesRepository
     private lateinit var statsRepository: StatsRepository
+    private lateinit var learningRepository: LearningRepository
     private lateinit var feedbackEngine: LowLatencyFeedback
     private lateinit var gameController: GameSessionController
 
@@ -27,6 +29,7 @@ class MainActivity : ComponentActivity() {
 
         preferencesRepository = PreferencesRepository(applicationContext)
         statsRepository = StatsRepository(applicationContext)
+        learningRepository = LearningRepository(applicationContext)
         feedbackEngine = LowLatencyFeedback(applicationContext).apply {
             val initialPrefs = preferencesRepository.preferences.value
             updateSettings(
@@ -38,7 +41,8 @@ class MainActivity : ComponentActivity() {
             scope = lifecycleScope,
             feedback = feedbackEngine,
             statsPort = statsRepository,
-            preferencesPort = preferencesRepository
+            preferencesPort = preferencesRepository,
+            learningPort = learningRepository
         )
 
         setContent {
@@ -48,7 +52,8 @@ class MainActivity : ComponentActivity() {
                     controller = gameController,
                     preferencesPort = preferencesRepository,
                     statsPort = statsRepository,
-                    feedbackPort = feedbackEngine
+                    feedbackPort = feedbackEngine,
+                    learningPort = learningRepository
                 )
             }
         }

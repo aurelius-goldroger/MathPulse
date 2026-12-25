@@ -163,5 +163,7 @@ data class MathProblem(
     val plainText: String,
     val answer: Int,
     val hint: String? = null,
-    val allowsNegativeAnswer: Boolean = answer < 0
+    val allowsNegativeAnswer: Boolean = answer < 0,
+    val strategyName: String? = null,
+    val solutionSteps: List<String> = emptyList()
 )

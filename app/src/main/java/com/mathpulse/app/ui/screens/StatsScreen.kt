@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -350,6 +351,7 @@ private fun ModeHighScoreRow(
         GameMode.SPRINT_60S -> Icons.Rounded.Timer
         GameMode.SURVIVAL -> Icons.Rounded.Favorite
         GameMode.PRACTICE -> Icons.Rounded.AllInclusive
+        GameMode.MISTAKE_REVIEW -> Icons.Rounded.AutoStories
     }
 
     Row(

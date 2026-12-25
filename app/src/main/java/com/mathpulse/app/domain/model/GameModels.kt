@@ -9,7 +9,8 @@ enum class GameMode(
     val isTimedPerQuestion: Boolean,
     val hasTotalTimer: Boolean,
     val maxLives: Int,
-    val autoEscalateLevel: Boolean
+    val autoEscalateLevel: Boolean,
+    val supportsGuidedLearning: Boolean = false
 ) {
     CHALLENGE_10S(
         title = "Desafio 10s",
@@ -18,7 +19,8 @@ enum class GameMode(
         isTimedPerQuestion = true,
         hasTotalTimer = false,
         maxLives = 3,
-        autoEscalateLevel = true
+        autoEscalateLevel = true,
+        supportsGuidedLearning = false
     ),
     SPRINT_60S(
         title = "Sprint 60s",
@@ -27,7 +29,8 @@ enum class GameMode(
         isTimedPerQuestion = false,
         hasTotalTimer = true,
         maxLives = Int.MAX_VALUE,
-        autoEscalateLevel = true
+        autoEscalateLevel = true,
+        supportsGuidedLearning = false
     ),
     SURVIVAL(
         title = "Sobrevivência",
@@ -36,16 +39,28 @@ enum class GameMode(
         isTimedPerQuestion = true,
         hasTotalTimer = false,
         maxLives = 3,
-        autoEscalateLevel = true
+        autoEscalateLevel = true,
+        supportsGuidedLearning = false
     ),
     PRACTICE(
-        title = "Treino Livre",
-        shortTitle = "Livre",
-        description = "Sem cronômetro • Foco total no nível escolhido",
+        title = "Treino Guiado",
+        shortTitle = "Guiado",
+        description = "Sem tempo • Dicas, passo a passo e liberdade para errar",
         isTimedPerQuestion = false,
         hasTotalTimer = false,
         maxLives = Int.MAX_VALUE,
-        autoEscalateLevel = false
+        autoEscalateLevel = false,
+        supportsGuidedLearning = true
+    ),
+    MISTAKE_REVIEW(
+        title = "Revisão de Erros",
+        shortTitle = "Erros",
+        description = "Transforme seus erros passados em domínio real, sem pressa",
+        isTimedPerQuestion = false,
+        hasTotalTimer = false,
+        maxLives = Int.MAX_VALUE,
+        autoEscalateLevel = false,
+        supportsGuidedLearning = true
     )
 }
 
@@ -60,6 +75,51 @@ enum class AppThemeMode(val label: String) {
     SYSTEM("Automático"),
     DARK("Escuro"),
     LIGHT("Claro")
+}
+
+@Immutable
+data class LearningFeedbackOverlay(
+    val problem: MathProblem,
+    val userInput: String,
+    val timedOut: Boolean = false,
+    val skippedToLearn: Boolean = false,
+    val strategyName: String? = null,
+    val explanationSteps: List<String> = emptyList(),
+    val relatedLessonId: String? = null
+)
+
+@Immutable
+data class SavedMistake(
+    val id: String,
+    val plainText: String,
+    val tokens: List<MathToken>,
+    val answer: Int,
+    val level: DifficultyLevel,
+    val subTier: Int,
+    val operation: OperationType,
+    val hint: String? = null,
+    val strategyName: String? = null,
+    val solutionSteps: List<String> = emptyList(),
+    val lastWrongInput: String = "",
+    val failCount: Int = 1,
+    val masteryHits: Int = 0,
+    val lastSeenEpochMs: Long = 0L
+) {
+    val requiredMasteryHits: Int get() = if (failCount >= 2) 2 else 1
+
+    fun toMathProblem(problemId: Long): MathProblem = MathProblem(
+        id = problemId,
+        level = level,
+        subTier = subTier,
+        operation = operation,
+        tokens = tokens,
+        plainText = plainText,
+        answer = answer,
+        hint = hint,
+        allowsNegativeAnswer = answer < 0,
+        strategyName = strategyName,
+        solutionSteps = solutionSteps
+    )
 }
 
 @Immutable
@@ -117,7 +177,12 @@ data class GameUiState(
     val lastPointsDelta: Int = 0,
     val feedback: AnswerFeedback = AnswerFeedback.NONE,
     val levelUpBanner: DifficultyLevel? = null,
-    val summary: GameSessionSummary? = null
+    val summary: GameSessionSummary? = null,
+    val hintRevealed: Boolean = false,
+    val learningCard: LearningFeedbackOverlay? = null,
+    val lastCorrectAnswerToast: String? = null,
+    val mistakeReviewRemaining: Int = 0,
+    val mistakeGraduatedToast: Boolean = false
 ) {
     val timerFraction: Float
         get() = if (totalTimeMs <= 0L) 1f else (remainingTimeMs.toFloat() / totalTimeMs.toFloat()).coerceIn(0f, 1f)

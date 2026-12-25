@@ -7,9 +7,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,12 +29,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AllInclusive
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timer
@@ -60,7 +64,15 @@ import com.mathpulse.app.domain.model.DifficultyLevel
 import com.mathpulse.app.domain.model.GameMode
 import com.mathpulse.app.domain.model.PlayerStats
 import com.mathpulse.app.domain.model.UserPreferences
+import com.mathpulse.app.ui.theme.MathPulseTheme
 import java.util.Locale
+
+private val PRIMARY_HOME_MODES = listOf(
+    GameMode.CHALLENGE_10S,
+    GameMode.SPRINT_60S,
+    GameMode.SURVIVAL,
+    GameMode.PRACTICE
+)
 
 @Composable
 fun HomeScreen(
@@ -74,6 +86,11 @@ fun HomeScreen(
     onOpenLevels: () -> Unit,
     onOpenStats: () -> Unit,
     onOpenSettings: () -> Unit,
+    pendingMistakesCount: Int = 0,
+    completedLessonsCount: Int = 0,
+    totalLessonsCount: Int = 21,
+    onOpenAcademy: () -> Unit = {},
+    onOpenMistakes: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -112,6 +129,14 @@ fun HomeScreen(
                 onClick = onOpenStats
             )
 
+            LearnAndGrowSection(
+                completedLessonsCount = completedLessonsCount,
+                totalLessonsCount = totalLessonsCount,
+                pendingMistakesCount = pendingMistakesCount,
+                onOpenAcademy = onOpenAcademy,
+                onOpenMistakes = onOpenMistakes
+            )
+
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Modo de Jogo",
@@ -120,7 +145,7 @@ fun HomeScreen(
                     color = colorScheme.onBackground
                 )
 
-                val modes = GameMode.entries
+                val modes = PRIMARY_HOME_MODES
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -521,6 +546,187 @@ private fun MiniStatMetric(
 }
 
 @Composable
+private fun LearnAndGrowSection(
+    completedLessonsCount: Int,
+    totalLessonsCount: Int,
+    pendingMistakesCount: Int,
+    onOpenAcademy: () -> Unit,
+    onOpenMistakes: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val extendedColors = MathPulseTheme.colors
+    val hasPendingMistakes = pendingMistakesCount > 0
+    val allLessonsDone = totalLessonsCount > 0 && completedLessonsCount >= totalLessonsCount
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = "Aprender & Evoluir",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = colorScheme.onBackground
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            LearningEcosystemCard(
+                icon = Icons.Rounded.School,
+                iconTint = colorScheme.primary,
+                iconBg = colorScheme.primary.copy(alpha = 0.16f),
+                title = "Academia Mental",
+                subtitle = "Atalhos: soma até ∫",
+                badgeText = "$completedLessonsCount/$totalLessonsCount aulas",
+                badgeTint = if (allLessonsDone) extendedColors.success else colorScheme.primary,
+                badgeBg = if (allLessonsDone) {
+                    extendedColors.success.copy(alpha = 0.16f)
+                } else {
+                    colorScheme.primary.copy(alpha = 0.14f)
+                },
+                borderColor = colorScheme.primary.copy(alpha = 0.30f),
+                onClick = onOpenAcademy,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+
+            LearningEcosystemCard(
+                icon = Icons.Rounded.AutoStories,
+                iconTint = if (hasPendingMistakes) extendedColors.warning else extendedColors.success,
+                iconBg = if (hasPendingMistakes) {
+                    extendedColors.warning.copy(alpha = 0.16f)
+                } else {
+                    extendedColors.success.copy(alpha = 0.16f)
+                },
+                title = "Caderno de Erros",
+                subtitle = "Aprenda com seus erros",
+                badgeText = if (hasPendingMistakes) {
+                    "$pendingMistakesCount para dominar"
+                } else {
+                    "Tudo dominado ✓"
+                },
+                badgeTint = if (hasPendingMistakes) extendedColors.warning else extendedColors.success,
+                badgeBg = if (hasPendingMistakes) {
+                    extendedColors.warning.copy(alpha = 0.18f)
+                } else {
+                    extendedColors.success.copy(alpha = 0.16f)
+                },
+                borderColor = if (hasPendingMistakes) {
+                    extendedColors.warning.copy(alpha = 0.42f)
+                } else {
+                    extendedColors.success.copy(alpha = 0.32f)
+                },
+                onClick = onOpenMistakes,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            )
+        }
+    }
+}
+
+@Composable
+private fun LearningEcosystemCard(
+    icon: ImageVector,
+    iconTint: Color,
+    iconBg: Color,
+    title: String,
+    subtitle: String,
+    badgeText: String,
+    badgeTint: Color,
+    badgeBg: Color,
+    borderColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = colorScheme.surfaceVariant.copy(alpha = 0.52f),
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(iconBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = null,
+                    tint = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = badgeBg,
+                border = BorderStroke(1.dp, badgeTint.copy(alpha = 0.35f))
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = badgeTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun GameModeCard(
     mode: GameMode,
     selected: Boolean,
@@ -555,7 +761,8 @@ private fun GameModeCard(
         GameMode.CHALLENGE_10S -> "${challengeTimerSeconds}s/questão • Sobe nível"
         GameMode.SPRINT_60S -> "60s totais • Máximo de acertos"
         GameMode.SURVIVAL -> "3 vidas • Ritmo acelerado"
-        GameMode.PRACTICE -> "Sem tempo • Nível fixo"
+        GameMode.PRACTICE -> "Sem tempo • Dicas e passo a passo"
+        GameMode.MISTAKE_REVIEW -> "Sem tempo • Revise seus erros"
     }
 
     Surface(
@@ -703,6 +910,7 @@ private fun modeIcon(mode: GameMode): ImageVector = when (mode) {
     GameMode.SPRINT_60S -> Icons.Rounded.Timer
     GameMode.SURVIVAL -> Icons.Rounded.Favorite
     GameMode.PRACTICE -> Icons.Rounded.AllInclusive
+    GameMode.MISTAKE_REVIEW -> Icons.Rounded.AutoStories
 }
 
 private fun formatCompactScore(score: Int): String = when {
